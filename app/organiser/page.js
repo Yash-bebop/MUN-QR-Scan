@@ -2,13 +2,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { sb, useUser } from '../../lib/supabase';
 import AuthBox from '../../components/AuthBox';
+import Profile from '../../components/Profile';
 
 const COLORS = { ok: 'var(--ok)', duplicate: 'var(--bad)', wrong_phase: 'var(--warn)', invalid: 'var(--bad)', error: 'var(--bad)' };
+const LABEL = { entry: 'Entry', food: 'Lunch', tea: 'High tea' };
+const STAGES = [
+  ['opening', 'Opening Ceremony'], ['chief_guest', 'Chief Guest Address'], ['session1', 'Session 1'], ['lunch', 'Lunch'],
+  ['lobbying', 'Lobbying'], ['closing_statements', 'Closing Statements'], ['closing_ceremony', 'Closing Ceremony'], ['tea', 'Social and High Tea'],
+];
 
 const I = {
   scan: 'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16',
   list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
   add: 'M12 5v14M5 12h14',
+  mic: 'M4 10v4h3l5 4V6L7 10H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11',
+  me: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 21c.6-4 3.8-6 7.5-6s6.9 2 7.5 6',
 };
 const Icon = ({ d }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 
@@ -20,11 +28,24 @@ function Glyph({ s }) {
 function useToast() {
   const [text, setText] = useState('');
   const timer = useRef();
-  const show = (m) => { setText(m); clearTimeout(timer.current); timer.current = setTimeout(() => setText(''), 2600); };
+  const show = (m) => { setText(m); clearTimeout(timer.current); timer.current = setTimeout(() => setText(''), 3200); };
   return [text, show];
 }
 
-function Scanner({ phase }) {
+// Admin sets (or resets) a password for someone on the guest or OC list. Runs on the server with the service key.
+async function setPassword(email, password, name) {
+  const { data } = await sb.auth.getSession();
+  const res = await fetch('/api/admin/password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token}` },
+    body: JSON.stringify({ email, password, name }),
+  });
+  const j = await res.json().catch(() => ({}));
+  return res.ok ? null : j.error || 'Could not set the password.';
+}
+const gen = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+
+function Scanner() {
   const [res, setRes] = useState(null);
   const last = useRef({ t: '', at: 0 });
 
@@ -47,10 +68,11 @@ function Scanner({ phase }) {
     return () => { sc?.isScanning && sc.stop().then(() => sc.clear()).catch(() => {}); };
   }, []);
 
+  const L = res?.phase ? LABEL[res.phase] : '';
   const msg = res && {
-    ok: phase === 'entry' ? 'Entry marked' : 'Plate recorded',
-    duplicate: `Already ${phase === 'entry' ? 'checked in' : 'took a plate'} at ${res.at ? new Date(res.at).toLocaleTimeString() : 'an earlier time'}`,
-    wrong_phase: 'Old QR. Ask them to refresh their pass',
+    ok: res.phase === 'entry' ? 'Entry marked' : `${L} recorded`,
+    duplicate: `Already ${res.phase === 'entry' ? 'checked in' : 'used for ' + L.toLowerCase()} at ${res.at ? new Date(res.at).toLocaleTimeString() : 'an earlier time'}`,
+    wrong_phase: 'That QR isn’t open yet',
     invalid: 'Unknown QR',
     error: res.message,
   }[res.status];
@@ -58,7 +80,7 @@ function Scanner({ phase }) {
   return (
     <>
       <div className="finder"><i /><i /><i /><i /><div id="reader" /></div>
-      {!res && <p className="muted hint">Hold the QR inside the corners. Results appear here.</p>}
+      {!res && <p className="muted hint">Hold the QR inside the corners. Entry, lunch and high tea passes all scan here.</p>}
       {res && (
         <div className="res" role="status" style={{ background: COLORS[res.status] }}>
           <Glyph s={res.status} />
@@ -70,6 +92,36 @@ function Scanner({ phase }) {
     </>
   );
 }
+
+function PasswordSetter({ email, name, has, toast, onDone }) {
+  const [pw, setPw] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (pw.length < 8) return toast('Use 8 or more characters.');
+    setBusy(true);
+    const err = await setPassword(email, pw, name);
+    setBusy(false);
+    if (err) return toast(err);
+    toast('Password saved. Copy it now, it can’t be shown again.');
+    onDone?.();
+  };
+  return (
+    <div>
+      <label className="field" style={{ margin: '4px 0 8px' }}>{has ? 'Set a new password' : 'Set a password (optional)'}
+        <span className="pw">
+          <input value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="off" placeholder="8+ characters" />
+          <button type="button" className="btn link" onClick={() => setPw(gen())}>Generate</button>
+        </span>
+      </label>
+      <div className="btns" style={{ margin: 0 }}>
+        <button className="btn sm" onClick={save} disabled={busy || !pw}>{busy ? 'Saving…' : 'Save password'}</button>
+        {pw && <button className="btn alt sm" onClick={() => navigator.clipboard?.writeText(pw).then(() => toast('Copied'))}>Copy</button>}
+      </div>
+    </div>
+  );
+}
+
+const when = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 
 function Attendees({ admin, toast }) {
   const [rows, setRows] = useState(null);
@@ -92,18 +144,18 @@ function Attendees({ admin, toast }) {
 
   if (!rows) return <div className="skeleton" style={{ height: 240 }} aria-label="Loading attendees" />;
 
-  const total = rows.length, entered = rows.filter((r) => r.entered).length, ate = rows.filter((r) => r.ate).length;
+  const total = rows.length, seen = rows.filter((r) => r.logged_in).length, entered = rows.filter((r) => r.entered).length;
+  const ate = rows.filter((r) => r.ate).length, tea = rows.filter((r) => r.tea).length;
   const pct = (n) => (total ? Math.round((n / total) * 100) : 0) + '%';
-  const FILTERS = [['all', 'Everyone'], ['out', 'Not in yet'], ['hungry', 'Not eaten']];
-  const shown = rows
-    .filter((r) => f === 'all' || (f === 'out' ? !r.entered : !r.ate))
-    .filter((r) => [r.email, r.name, r.portfolio].join(' ').toLowerCase().includes(q.toLowerCase()));
+  const FILTERS = [['all', 'Everyone'], ['unseen', 'Not signed in'], ['out', 'Not in yet'], ['hungry', 'No lunch yet']];
+  const pass = { all: () => true, unseen: (r) => !r.logged_in, out: (r) => !r.entered, hungry: (r) => !r.ate };
+  const shown = rows.filter(pass[f]).filter((r) => [r.email, r.name, r.portfolio].join(' ').toLowerCase().includes(q.toLowerCase()));
+  const Stat = ({ n, label }) => <div className="stat"><b>{n}</b><small>/ {total}</small><div>{label}</div><div className="meter"><i style={{ width: pct(n) }} /></div></div>;
 
   return (
     <>
       <div className="stats">
-        <div className="stat"><b>{entered}</b><small>/ {total}</small><div>Entered</div><div className="meter"><i style={{ width: pct(entered) }} /></div></div>
-        <div className="stat"><b>{ate}</b><small>/ {total}</small><div>Food served</div><div className="meter"><i style={{ width: pct(ate) }} /></div></div>
+        <Stat n={seen} label="Signed in" /><Stat n={entered} label="Entered" /><Stat n={ate} label="Lunch served" /><Stat n={tea} label="High tea served" />
       </div>
       <input type="search" placeholder="Search by name, email or portfolio" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search attendees" />
       <div className="chips" style={{ marginTop: 10 }}>
@@ -116,13 +168,23 @@ function Attendees({ admin, toast }) {
         return (
           <div className={'guest' + (isOpen ? ' open' : '')} key={r.id}>
             <button className="guest-head" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : r.id)}>
-              {r.photo_url ? <img className="thumb" src={r.photo_url} alt="" referrerPolicy="no-referrer" /> : <span className="thumb">{(r.name || r.email)[0].toUpperCase()}</span>}
+              <span className={'avatar-w' + (r.logged_in ? ' seen' : '')} title={r.logged_in ? 'Has signed in' : 'Has not signed in yet'}>
+                {r.photo_url ? <img className="thumb" src={r.photo_url} alt="" referrerPolicy="no-referrer" /> : <span className="thumb">{(r.name || r.email)[0].toUpperCase()}</span>}
+              </span>
               <span className="who-t"><b>{r.name || 'No name yet'}</b><span className="muted">{r.portfolio || r.email}</span></span>
-              <span className="mini"><span className={'chip' + (r.entered ? ' ok' : '')}>{r.entered ? '✓ Entry' : 'Entry'}</span><span className={'chip' + (r.ate ? ' ok' : '')}>{r.ate ? '✓ Food' : 'Food'}</span></span>
+              <span className="mini">
+                <span className={'chip' + (r.entered ? ' ok' : '')}>{r.entered ? '✓ Entry' : 'Entry'}</span>
+                <span className={'chip' + (r.ate ? ' ok' : '')}>{r.ate ? '✓ Lunch' : 'Lunch'}</span>
+                <span className={'chip' + (r.tea ? ' ok' : '')}>{r.tea ? '✓ Tea' : 'Tea'}</span>
+              </span>
             </button>
             {isOpen && (
               <div className="guest-edit">
                 <div className="muted">{r.email}</div>
+                <div className="btns" style={{ margin: 0 }}>
+                  <span className={'chip' + (r.logged_in ? ' ok' : '')}>{r.logged_in ? `Signed in${r.last_login ? ', last ' + when(r.last_login) : ''}` : 'Hasn’t signed in yet'}</span>
+                  <span className="chip">{r.has_password ? 'Has a password' : 'No password (Google)'}</span>
+                </div>
                 <input value={r.name || ''} placeholder="Name" aria-label="Name" onChange={(e) => set(r.id, 'name', e.target.value)} />
                 <input value={r.portfolio || ''} placeholder="Portfolio" aria-label="Portfolio" onChange={(e) => set(r.id, 'portfolio', e.target.value)} />
                 <input value={r.photo_url || ''} placeholder="Photo URL" aria-label="Photo URL" inputMode="url" onChange={(e) => set(r.id, 'photo_url', e.target.value)} />
@@ -130,6 +192,7 @@ function Attendees({ admin, toast }) {
                   <button className="btn sm" onClick={() => save(r)}>Save changes</button>
                   {admin && <button className="btn danger sm" onClick={() => del(r)}>Delete</button>}
                 </div>
+                {admin && <PasswordSetter email={r.email} name={r.name} has={r.has_password} toast={toast} onDone={load} />}
               </div>
             )}
           </div>
@@ -141,10 +204,11 @@ function Attendees({ admin, toast }) {
 
 function AddPeople({ toast }) {
   const [kind, setKind] = useState('attendee');
-  const [f, setF] = useState({ name: '', email: '', portfolio: '' });
+  const [f, setF] = useState({ name: '', email: '', portfolio: '', password: '' });
   const [bulk, setBulk] = useState('');
   const [msg, setMsg] = useState('');
   const [oc, setOc] = useState([]);
+  const [ocOpen, setOcOpen] = useState(null);
   const isOc = kind === 'oc';
 
   const loadOc = () => sb.rpc('admin_staff').then(({ data }) => setOc(data || []));
@@ -152,12 +216,21 @@ function AddPeople({ toast }) {
 
   const send = async (rows) => {
     const { data, error } = await sb.rpc(isOc ? 'admin_add_staff' : 'admin_add_attendees', { p_rows: rows });
-    if (error) { setMsg(error.message); return false; }
+    if (error) { setMsg(error.message); return null; }
     setMsg(`Added ${data.added}. Skipped ${data.skipped} (already on the list or invalid email).`);
     loadOc();
-    return data.added > 0;
+    return data;
   };
-  const addOne = async (e) => { e.preventDefault(); if (await send([f])) setF({ name: '', email: '', portfolio: '' }); };
+  const addOne = async (e) => {
+    e.preventDefault();
+    const data = await send([f]);
+    if (!data) return;
+    if (f.password) {
+      const err = await setPassword(f.email, f.password, f.name);
+      setMsg((m) => m + (err ? ` Password not set: ${err}` : ` Password set to ${f.password}. Copy it now, it can’t be shown again.`));
+    }
+    setF({ name: '', email: '', portfolio: '', password: '' });
+  };
   const addMany = async () => {
     const rows = bulk.split('\n')
       .map((l) => l.split(/[,\t]/).map((x) => x.trim()))
@@ -183,12 +256,18 @@ function AddPeople({ toast }) {
         <label className="field">Name<input autoComplete="off" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
         <label className="field">Email they’ll sign in with<input type="email" required inputMode="email" autoCapitalize="none" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
         {!isOc && <label className="field">Portfolio (optional)<input value={f.portfolio} onChange={(e) => setF({ ...f, portfolio: e.target.value })} /></label>}
+        <label className="field">Password (optional)
+          <span className="pw">
+            <input autoComplete="off" placeholder="Leave empty if they will use Google" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
+            <button type="button" className="btn link" onClick={() => setF({ ...f, password: gen() })}>Generate</button>
+          </span>
+        </label>
         <button type="submit" className="btn">{isOc ? 'Add OC member' : 'Add attendee'}</button>
       </form>
 
       <div className="panel">
         <h2>Add many at once</h2>
-        <p className="muted">One person per line: name, email{isOc ? '' : ', portfolio (optional)'}. You can paste straight from Excel or Google Sheets.</p>
+        <p className="muted">One person per line: name, email{isOc ? '' : ', portfolio (optional)'}. You can paste straight from Excel or Google Sheets. Set passwords afterwards from the Guests tab.</p>
         <textarea rows={7} value={bulk} onChange={(e) => setBulk(e.target.value)} placeholder="Aarav Sharma, aarav@gmail.com" aria-label="People to add, one per line" />
         <button className="btn" style={{ marginTop: 12 }} onClick={addMany}>Add all</button>
       </div>
@@ -197,42 +276,102 @@ function AddPeople({ toast }) {
       {isOc && (
         <>
           <h2 style={{ margin: '26px 0 6px' }}>Organising committee</h2>
-          {oc.map((s) => (
-            <div className="guest" key={s.email}>
-              <div className="guest-head" style={{ cursor: 'default' }}>
-                <span className="thumb">{(s.name || s.email)[0].toUpperCase()}</span>
-                <span className="who-t"><b>{s.name || s.email}</b><span className="muted">{s.name ? s.email : s.role === 'admin' ? 'Admin' : 'OC member'}</span></span>
-                {s.role === 'admin' ? <span className="chip ok">Admin</span> : <button className="btn danger sm" onClick={() => removeOc(s)}>Remove</button>}
+          {oc.map((s) => {
+            const isOpen = ocOpen === s.email;
+            return (
+              <div className={'guest' + (isOpen ? ' open' : '')} key={s.email}>
+                <button className="guest-head" aria-expanded={isOpen} onClick={() => setOcOpen(isOpen ? null : s.email)}>
+                  <span className={'avatar-w' + (s.logged_in ? ' seen' : '')}><span className="thumb">{(s.name || s.email)[0].toUpperCase()}</span></span>
+                  <span className="who-t"><b>{s.name || s.email}</b><span className="muted">{s.name ? s.email : s.role === 'admin' ? 'Admin' : 'OC member'}</span></span>
+                  <span className={'chip' + (s.role === 'admin' ? ' ok' : '')}>{s.role === 'admin' ? 'Admin' : s.logged_in ? 'Signed in' : 'Not yet'}</span>
+                </button>
+                {isOpen && (
+                  <div className="guest-edit">
+                    <div className="btns" style={{ margin: 0 }}>
+                      <span className={'chip' + (s.logged_in ? ' ok' : '')}>{s.logged_in ? 'Has signed in' : 'Hasn’t signed in yet'}</span>
+                      <span className="chip">{s.has_password ? 'Has a password' : 'No password (Google)'}</span>
+                    </div>
+                    <PasswordSetter email={s.email} name={s.name} has={s.has_password} toast={toast} onDone={loadOc} />
+                    {s.role !== 'admin' && <button className="btn danger sm" style={{ justifySelf: 'start' }} onClick={() => removeOc(s)}>Remove from committee</button>}
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </>
       )}
     </>
   );
 }
 
+function Announce({ stage, push }) {
+  const [text, setText] = useState('');
+  const [head, setHead] = useState('');
+  const cur = stage?.stage;
+  const onScreen = stage ? (cur === 'registration' ? 'The registration QR' : cur === 'none' ? 'Nothing announced' : stage.title || 'Nothing announced') : '…';
+  return (
+    <>
+      <div className="panel" style={{ marginTop: 0 }}>
+        <h2>On every guest’s screen</h2>
+        <p style={{ margin: 0 }}><span className="pill"><i className={'dot' + (stage?.phase === 'food' || stage?.phase === 'tea' ? ' food' : '')} />{onScreen}</span></p>
+        <p className="muted" style={{ margin: '10px 0 0' }}>It stays there until you push something else. Lunch and Social and High Tea open their QR for everyone. Every other button shows a big announcement and moves the QR into each guest’s profile.</p>
+      </div>
+
+      <h2 className="sec" style={{ marginBottom: 4 }}>Itinerary</h2>
+      <div className="stagegrid">
+        {STAGES.map(([key, label]) => (
+          <button key={key} className="btn alt" aria-pressed={cur === key} onClick={() => push(key, label)}>{label}</button>
+        ))}
+      </div>
+
+      <form className="panel" onSubmit={(e) => { e.preventDefault(); if (text.trim()) { push('custom', head.trim() || 'Announcement', text); setText(''); setHead(''); } }}>
+        <h2>Custom message</h2>
+        <label className="field">Heading (optional)<input value={head} maxLength={60} onChange={(e) => setHead(e.target.value)} placeholder="Announcement" /></label>
+        <label className="field">Message<textarea rows={4} maxLength={400} value={text} onChange={(e) => setText(e.target.value)} placeholder="Delegates, please move to the main hall." /></label>
+        <button type="submit" className="btn" disabled={!text.trim()}>Push to every guest</button>
+      </form>
+
+      <div className="panel">
+        <h2>Fix a mistake</h2>
+        <p className="muted">Pushed Lunch by accident? Put everyone back on the registration QR. The Lunch and high tea QRs are hidden again.</p>
+        <div className="btns" style={{ margin: 0 }}>
+          <button className="btn warn" onClick={() => push('registration', 'Registration', '', 'Put every guest back on the registration QR? The Lunch and high tea QRs will be hidden again.')}>Back to the entry QR</button>
+          <button className="btn alt" onClick={() => push('none', '', '', 'Clear the announcement from every guest’s home screen?')}>Clear announcement</button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function MyProfile({ uid }) {
+  const [p, setP] = useState(null);
+  const load = () => sb.rpc('my_profile').then(({ data }) => setP(data));
+  useEffect(() => { load(); }, []);
+  if (!p) return <div className="skeleton" style={{ height: 260 }} aria-label="Loading your profile" />;
+  return <Profile uid={uid} data={p} onChanged={load} />;
+}
+
 export default function Organiser() {
   const user = useUser();
   const [role, setRole] = useState(undefined);
-  const [phase, setPhase] = useState('entry');
+  const [stage, setStage] = useState(null);
   const [tab, setTab] = useState('scan');
   const [toastText, toast] = useToast();
 
-  const loadPhase = () => sb.rpc('current_phase').then(({ data }) => data && setPhase(data));
+  const loadStage = () => sb.rpc('current_stage').then(({ data }) => data && setStage(data));
   useEffect(() => { if (user) sb.rpc('my_role').then(({ data }) => setRole(data)); }, [user]);
   useEffect(() => {
     if (!role) return;
-    loadPhase();
-    const t = setInterval(loadPhase, 10000);
+    loadStage();
+    const t = setInterval(loadStage, 10000);
     return () => clearInterval(t);
   }, [role]);
 
-  const switchPhase = async () => {
-    const next = phase === 'entry' ? 'food' : 'entry';
-    if (!confirm(`Switch every attendee's QR to the ${next} QR?`)) return;
-    const { error } = await sb.rpc('set_phase', { p_phase: next });
-    if (error) toast(error.message); else { setPhase(next); toast(`Everyone is on the ${next} QR`); }
+  const push = async (key, title, note, ask) => {
+    const qr = key === 'lunch' || key === 'tea';
+    if (ask ? !confirm(ask) : qr && !confirm(`Show the ${title} QR on every guest’s screen?`)) return;
+    const { error } = await sb.rpc('set_stage', { p_stage: key, p_title: title || null, p_note: note || null });
+    if (error) toast(error.message); else { toast(key === 'none' ? 'Announcement cleared' : `${title} is live`); loadStage(); }
   };
 
   if (user === undefined || (user && role === undefined)) return <div className="skeleton" style={{ height: 300 }} aria-label="Loading" />;
@@ -245,26 +384,24 @@ export default function Organiser() {
   );
 
   const admin = role === 'admin';
-  const tabs = [['scan', 'Scan', I.scan], ['list', 'Guests', I.list], ...(admin ? [['add', 'Add people', I.add]] : [])];
+  const tabs = [['scan', 'Scan', I.scan], ['list', 'Guests', I.list], ...(admin ? [['announce', 'Announce', I.mic], ['add', 'Add', I.add]] : []), ['me', 'Profile', I.me]];
+  const live = stage ? (stage.stage === 'registration' ? 'Registration QR' : stage.stage === 'none' ? 'Nothing announced' : stage.title || 'Nothing announced') : '…';
 
   return (
     <>
       <div className="oc-head">
-        <span className="pill"><i className={'dot' + (phase === 'food' ? ' food' : '')} />Scanning for {phase === 'entry' ? 'entry' : 'food'}</span>
+        <span className="pill"><i className={'dot' + (stage?.phase === 'food' || stage?.phase === 'tea' ? ' food' : '')} />Live: {live}</span>
         <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           {admin && <span className="chip">Admin</span>}
           <button className="btn alt sm" onClick={() => sb.auth.signOut()}>Sign out</button>
         </span>
       </div>
-      {admin && (
-        <button className="btn warn" style={{ margin: '0 0 14px' }} onClick={switchPhase}>
-          Switch everyone to the {phase === 'entry' ? 'food' : 'entry'} QR
-        </button>
-      )}
 
-      {tab === 'scan' && <Scanner phase={phase} />}
+      {tab === 'scan' && <Scanner />}
       {tab === 'list' && <Attendees admin={admin} toast={toast} />}
+      {tab === 'announce' && admin && <Announce stage={stage} push={push} />}
       {tab === 'add' && admin && <AddPeople toast={toast} />}
+      {tab === 'me' && <MyProfile uid={user.id} />}
 
       <div style={{ height: 'calc(96px + env(safe-area-inset-bottom))' }} aria-hidden="true" />
       <nav className="nav" role="tablist" aria-label="Organiser sections">
