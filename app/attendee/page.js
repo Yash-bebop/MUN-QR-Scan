@@ -4,6 +4,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { sb, useUser } from '../../lib/supabase';
 import AuthBox from '../../components/AuthBox';
 import Profile from '../../components/Profile';
+import PictureAnnouncement from '../../components/PictureAnnouncement';
 
 const PASS = { entry: 'Entry pass', food: 'Lunch pass', tea: 'High tea pass' };
 const HEAD = { entry: 'Registration', food: 'Lunch', tea: 'Social and High Tea' };
@@ -95,12 +96,16 @@ function Home({ card, go }) {
   const announced = card.stage !== 'none' && card.title;
   return (
     <>
+      {announced && card.pic ? (
+        <PictureAnnouncement key={card.pic.url} url={card.pic.url} shape={card.pic.shape} title={card.title} note={card.note} when={`Updated ${clock(card.pushed_at)}`} />
+      ) : (
       <section className="stage">
         <span className="kick">{announced ? 'Now happening' : 'Welcome'}</span>
         <h1>{announced ? card.title : 'The programme appears here'}</h1>
         {card.note && <p className="msg">{card.note}</p>}
         {announced && <p className="when"><i className="dot" /> Updated {clock(card.pushed_at)}</p>}
       </section>
+      )}
       {entry && !entry.used && (
         <div className="note">
           You haven’t checked in yet. Your entry pass is waiting in your profile.
@@ -143,12 +148,16 @@ export default function Attendee() {
   useWakeLock(ready);
 
   const load = async () => {
-    const { data, error } = await sb.rpc('my_card');
+    const [{ data, error }, img] = await Promise.all([sb.rpc('my_card'), sb.rpc('my_announcement_image')]);
     if (error) {
       setErr(error.message.includes('not_registered')
         ? 'This email isn’t on the guest list. Sign in with the email you registered with, or ask the organising committee.'
         : error.message);
-    } else { setErr(''); setCard(data); }
+    } else {
+      setErr('');
+      // A failed picture lookup keeps whatever picture was showing, so a blip never flickers it away.
+      setCard((prev) => ({ ...data, pic: img.error ? prev?.pic ?? null : img.data }));
+    }
   };
 
   // Poll so the home screen follows the committee (announcements, QR switches) without a refresh.

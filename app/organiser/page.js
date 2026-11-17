@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { sb, useUser } from '../../lib/supabase';
 import AuthBox from '../../components/AuthBox';
 import Profile from '../../components/Profile';
+import PicPicker from '../../components/PicPicker';
 
 const COLORS = { ok: 'var(--ok)', duplicate: 'var(--bad)', wrong_phase: 'var(--warn)', invalid: 'var(--bad)', error: 'var(--bad)' };
 const LABEL = { entry: 'Entry', food: 'Lunch', tea: 'High tea' };
@@ -304,9 +305,21 @@ function AddPeople({ toast }) {
   );
 }
 
-function Announce({ stage, push }) {
+function Announce({ stage, push, pushPic }) {
   const [text, setText] = useState('');
   const [head, setHead] = useState('');
+  const [pic, setPic] = useState(null);       // { blob, shape } once a picture has been cropped. Uploaded only when pushed.
+  const [picKey, setPicKey] = useState(0);    // bumping it resets the picker after a push
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (busy || (!text.trim() && !pic)) return;
+    if (!pic) { push('custom', head.trim() || 'Announcement', text); setText(''); setHead(''); return; }   // unchanged text-only path
+    setBusy(true);
+    const ok = await pushPic(head.trim() || 'Announcement', text, pic);
+    setBusy(false);
+    if (ok) { setText(''); setHead(''); setPic(null); setPicKey((k) => k + 1); }
+  };
   const cur = stage?.stage;
   const onScreen = stage ? (cur === 'registration' ? 'The registration QR' : cur === 'none' ? 'Nothing announced' : stage.title || 'Nothing announced') : '…';
   return (
@@ -324,11 +337,12 @@ function Announce({ stage, push }) {
         ))}
       </div>
 
-      <form className="panel" onSubmit={(e) => { e.preventDefault(); if (text.trim()) { push('custom', head.trim() || 'Announcement', text); setText(''); setHead(''); } }}>
+      <form className="panel" onSubmit={submit}>
         <h2>Custom message</h2>
         <label className="field">Heading (optional)<input value={head} maxLength={60} onChange={(e) => setHead(e.target.value)} placeholder="Announcement" /></label>
         <label className="field">Message<textarea rows={4} maxLength={400} value={text} onChange={(e) => setText(e.target.value)} placeholder="Delegates, please move to the main hall." /></label>
-        <button type="submit" className="btn" disabled={!text.trim()}>Push to every guest</button>
+        <PicPicker key={picKey} title={head.trim() || 'Announcement'} note={text.trim()} onChange={setPic} />
+        <button type="submit" className="btn" disabled={(!text.trim() && !pic) || busy}>{busy ? 'Uploading…' : 'Push to every guest'}</button>
       </form>
 
       <div className="panel">
@@ -374,6 +388,23 @@ export default function Organiser() {
     if (error) toast(error.message); else { toast(key === 'none' ? 'Announcement cleared' : `${title} is live`); loadStage(); }
   };
 
+  // Custom announcement with a picture: upload the cropped JPEG, then push text and picture together in one step.
+  const pushPic = async (title, note, pic) => {
+    const setup = 'Picture setup is missing. Run the latest database migration.';
+    const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+    const up = await sb.storage.from('announcements').upload(name, pic.blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
+    if (up.error) { toast(/bucket not found/i.test(up.error.message) ? setup : up.error.message); return false; }
+    const url = sb.storage.from('announcements').getPublicUrl(name).data.publicUrl;
+    const { error } = await sb.rpc('push_announcement', { p_title: title, p_note: note || null, p_image_url: url, p_shape: pic.shape });
+    if (error) {
+      sb.storage.from('announcements').remove([name]);   // don't leave an orphaned file behind
+      toast(/could not find the function/i.test(error.message) ? setup : error.message);
+      return false;
+    }
+    toast(`${title} is live`); loadStage();
+    return true;
+  };
+
   if (user === undefined || (user && role === undefined)) return <div className="skeleton" style={{ height: 300 }} aria-label="Loading" />;
   if (!user) return <AuthBox next="/organiser" title="Organiser sign in" note="Sign in with Google, or with an email and password." />;
   if (!role) return (
@@ -399,7 +430,7 @@ export default function Organiser() {
 
       {tab === 'scan' && <Scanner />}
       {tab === 'list' && <Attendees admin={admin} toast={toast} />}
-      {tab === 'announce' && admin && <Announce stage={stage} push={push} />}
+      {tab === 'announce' && admin && <Announce stage={stage} push={push} pushPic={pushPic} />}
       {tab === 'add' && admin && <AddPeople toast={toast} />}
       {tab === 'me' && <MyProfile uid={user.id} />}
 
